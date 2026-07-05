@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<title>মেসার্স জিদান ট্রেডার্স - দোকানের খাতা</title>
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="দোকানের খাতা" />
+<meta name="theme-color" content="#7A2E27" />
+<link rel="manifest" href="manifest.json" />
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js" crossorigin></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+  html, body { margin:0; padding:0; }
+  body { font-family:'Hind Siliguri', sans-serif; -webkit-tap-highlight-color: transparent; }
+  .font-display{font-family:'Baloo Da 2',sans-serif;}
+  .font-body{font-family:'Hind Siliguri',sans-serif;}
+  .num{font-variant-numeric:tabular-nums;letter-spacing:0.02em;}
+  #print-area{display:none;}
+  @media print{
+    body *{visibility:hidden;}
+    #print-area, #print-area *{visibility:visible;}
+    #print-area{display:block !important;position:absolute;top:0;left:0;width:100%;}
+    .no-print{display:none !important;}
+  }
+  .hole{width:14px;height:14px;border-radius:9999px;background:#EDEEDF;box-shadow:inset 0 2px 3px rgba(0,0,0,0.35), 0 1px 0 rgba(255,255,255,0.6);}
+  .app-bg{
+    background:
+      radial-gradient(ellipse 900px 500px at 15% -10%, rgba(122,46,39,0.07), transparent 60%),
+      radial-gradient(ellipse 700px 500px at 100% 0%, rgba(62,92,52,0.08), transparent 55%),
+      repeating-linear-gradient(115deg, rgba(90,107,82,0.035) 0px, rgba(90,107,82,0.035) 1px, transparent 1px, transparent 5px),
+      linear-gradient(175deg, #F3F2E4 0%, #EDEEDF 45%, #E7E9D6 100%);
+    background-attachment: fixed;
+    min-height: 100vh;
+  }
+  .ledger-lines{
+    background-image: repeating-linear-gradient(to bottom, transparent, transparent 38px, rgba(90,120,90,0.28) 39px);
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+/* ---------- Local (on-device) storage shim, mirrors the Claude artifact storage API ---------- */
+const storage = {
+  get: async (key) => {
+    const raw = localStorage.getItem("dokankhata:" + key);
+    if (raw === null) return null;
+    return { key, value: raw };
+  },
+  set: async (key, value) => {
+    localStorage.setItem("dokankhata:" + key, value);
+    return { key, value };
+  },
+};
+
+/* ---------- Tiny emoji-based icon shim (keeps the rest of the code unchanged) ---------- */
+const IconWrap = (emoji) => ({ size = 16, style = {} }) =>
+  React.createElement("span", { style: { fontSize: size, lineHeight: 1, display: "inline-block", ...style } }, emoji);
+const Plus = IconWrap("➕");
+const Trash2 = IconWrap("🗑️");
+const Printer = IconWrap("🖨️");
+const Search = IconWrap("🔍");
+const X = IconWrap("✖️");
+const Package = IconWrap("📦");
+const Receipt = IconWrap("🧾");
+const History = IconWrap("🕒");
+const Save = IconWrap("💾");
+const AlertCircle = IconWrap("⚠️");
+const Store = IconWrap("🏬");
+const Upload = IconWrap("📤");
+const Users = IconWrap("👥");
+const ChevronLeft = IconWrap("⬅️");
+
+/* ---------- Helpers ---------- */
+const bn = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+const toBn = (n) => {
+  if (n === null || n === undefined || n === "") return "";
+  return String(n).replace(/[0-9]/g, (d) => bn[+d]);
+};
+const money = (n) => `৳${toBn(Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }))}`;
+const bnDate = (d) => {
+  const months = ["জানুয়ারি","ফেব্রুয়ারি","মার্চ","এপ্রিল","মে","জুন","জুলাই","আগস্ট","সেপ্টেম্বর","অক্টোবর","নভেম্বর","ডিসেম্বর"];
+  const dt = new Date(d);
+  return `${toBn(dt.getDate())} ${months[dt.getMonth()]}, ${toBn(dt.getFullYear())}`;
+};
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+const DEFAULT_SHOP = {
+  name: "মেসার্স জিদান ট্রেডার্স",
+  address: "সরারচর রোড, কটিয়াদী বাজার, কিশোরগঞ্জ",
+  mobile: "০১৬২৫৫৪৫৫৯৭, ০১৬২৫১৯২০৪১",
+  logo: "",
+};
+
+function DokanKhata() {
+  const [ready, setReady] = useState(false);
+  const [stock, setStock] = useState([]);
+  const [vouchers, setVouchers] = useState([]);
+  const [tab, setTab] = useState("stock");
+  const [error, setError] = useState("");
+
+  // shop settings
+  const [shop, setShop] = useState(DEFAULT_SHOP);
+  const [shopDraft, setShopDraft] = useState(DEFAULT_SHOP);
+
+  // stock form
+  const [sName, setSName] = useState("");
+  const [sQty, setSQty] = useState("");
+  const [sUnit, setSUnit] = useState("পিস");
+  const [sPrice, setSPrice] = useState("");
+  const [editId, setEditId] = useState(null);
+
+  // voucher builder
+  const [customer, setCustomer] = useState("");
+  const [customerId, setCustomerId] = useState(null);
+  const [showCustomerPicker, setShowCustomerPicker] = useState(false);
+  const [vItems, setVItems] = useState([]);
+  const [pickSearch, setPickSearch] = useState("");
+  const [printVoucher, setPrintVoucher] = useState(null);
+  const [vDiscount, setVDiscount] = useState("");
+  const [vCash, setVCash] = useState("");
+
+  // customers
+  const [customers, setCustomers] = useState([]);
+  const [cName, setCName] = useState("");
+  const [cMobile, setCMobile] = useState("");
+  const [cAddress, setCAddress] = useState("");
+  const [cEditId, setCEditId] = useState(null);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const s = await storage.get("stock");
+        setStock(s ? JSON.parse(s.value) : []);
+      } catch { setStock([]); }
+      try {
+        const v = await storage.get("vouchers");
+        setVouchers(v ? JSON.parse(v.value) : []);
+      } catch { setVouchers([]); }
+      try {
+        const c = await storage.get("customers");
+        setCustomers(c ? JSON.parse(c.value) : []);
+      } catch { setCustomers([]); }
+      try {
+        const sh = await storage.get("shop-settings");
+        if (sh) {
+          const parsed = JSON.parse(sh.value);
+          setShop(parsed);
+          setShopDraft(parsed);
+        } else {
+          setShop(DEFAULT_SHOP);
+          setShopDraft(DEFAULT_SHOP);
+          storage.set("shop-settings", JSON.stringify(DEFAULT_SHOP)).catch(() => {});
+        }
+      } catch { setShop(DEFAULT_SHOP); setShopDraft(DEFAULT_SHOP); }
+      setReady(true);
+    })();
+  }, []);
+
+  const persistStock = async (next) => {
+    setStock(next);
+    try { await storage.set("stock", JSON.stringify(next)); }
+    catch { setError("স্টক সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"); }
+  };
+  const persistVouchers = async (next) => {
+    setVouchers(next);
+    try { await storage.set("vouchers", JSON.stringify(next)); }
+    catch { setError("ভাউচার সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"); }
+  };
+  const persistShop = async (next) => {
+    setShop(next);
+    setShopDraft(next);
+    try { await storage.set("shop-settings", JSON.stringify(next)); }
+    catch { setError("দোকানের তথ্য সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"); }
+  };
+  const persistCustomers = async (next) => {
+    setCustomers(next);
+    try { await storage.set("customers", JSON.stringify(next)); }
+    catch { setError("কাস্টমার সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"); }
+  };
+  const resetCustomerForm = () => { setCName(""); setCMobile(""); setCAddress(""); setCEditId(null); };
+  const submitCustomer = (e) => {
+    e.preventDefault();
+    if (!cName.trim()) return;
+    if (cEditId) {
+      persistCustomers(customers.map((c) => c.id === cEditId ? { ...c, name: cName.trim(), mobile: cMobile.trim(), address: cAddress.trim() } : c));
+    } else {
+      persistCustomers([...customers, { id: uid(), name: cName.trim(), mobile: cMobile.trim(), address: cAddress.trim() }]);
+    }
+    resetCustomerForm();
+  };
+  const editCustomerForm = (c) => { setCEditId(c.id); setCName(c.name); setCMobile(c.mobile || ""); setCAddress(c.address || ""); };
+  const deleteCustomer = (id) => {
+    persistCustomers(customers.filter((c) => c.id !== id));
+    if (selectedCustomerId === id) setSelectedCustomerId(null);
+  };
+  const filteredCustomers = useMemo(
+    () => customers.filter((c) =>
+      c.name.toLowerCase().includes(customerSearch.toLowerCase()) ||
+      (c.mobile || "").includes(customerSearch)
+    ),
+    [customers, customerSearch]
+  );
+  const customerVoucherPickList = useMemo(
+    () => customers.filter((c) => c.name.toLowerCase().includes(customer.toLowerCase())),
+    [customers, customer]
+  );
+  const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) || null;
+  const selectedCustomerVouchers = selectedCustomer
+    ? vouchers.filter((v) => v.customerId === selectedCustomer.id)
+    : [];
+  const selectedCustomerTotals = selectedCustomerVouchers.reduce(
+    (acc, v) => ({ net: acc.net + Number(v.net || v.total || 0), due: acc.due + Number(v.due || 0) }),
+    { net: 0, due: 0 }
+  );
+  const handleLogoUpload = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setShopDraft((d) => ({ ...d, logo: reader.result }));
+    reader.readAsDataURL(file);
+  };
+
+  const resetStockForm = () => { setSName(""); setSQty(""); setSUnit("পিস"); setSPrice(""); setEditId(null); };
+
+  const submitStock = (e) => {
+    e.preventDefault();
+    if (!sName.trim() || sQty === "" || sPrice === "") return;
+    if (editId) {
+      persistStock(stock.map((it) => it.id === editId ? { ...it, name: sName.trim(), qty: Number(sQty), unit: sUnit, price: Number(sPrice) } : it));
+    } else {
+      persistStock([...stock, { id: uid(), name: sName.trim(), qty: Number(sQty), unit: sUnit, price: Number(sPrice) }]);
+    }
+    resetStockForm();
+  };
+
+  const editStock = (it) => { setEditId(it.id); setSName(it.name); setSQty(String(it.qty)); setSUnit(it.unit); setSPrice(String(it.price)); setTab("stock"); };
+  const deleteStock = (id) => persistStock(stock.filter((it) => it.id !== id));
+
+  const filteredStock = useMemo(
+    () => stock.filter((it) => it.name.toLowerCase().includes(pickSearch.toLowerCase())),
+    [stock, pickSearch]
+  );
+
+  const addVoucherItem = (stockItem) => {
+    setVItems((prev) => {
+      const existing = prev.find((p) => p.stockId === stockItem.id);
+      if (existing) return prev.map((p) => p.stockId === stockItem.id ? { ...p, qty: p.qty + 1 } : p);
+      return [...prev, { stockId: stockItem.id, name: stockItem.name, unit: stockItem.unit, price: stockItem.price, qty: 1 }];
+    });
+  };
+  const updateVoucherItem = (stockId, field, value) => {
+    setVItems((prev) => prev.map((p) => p.stockId === stockId ? { ...p, [field]: value } : p));
+  };
+  const removeVoucherItem = (stockId) => setVItems((prev) => prev.filter((p) => p.stockId !== stockId));
+
+  const voucherTotal = vItems.reduce((sum, it) => sum + Number(it.qty || 0) * Number(it.price || 0), 0);
+  const netTotal = Math.max(0, voucherTotal - Number(vDiscount || 0));
+  const dueAmount = netTotal - Number(vCash || 0);
+
+  const saveVoucher = async () => {
+    if (vItems.length === 0) return;
+    const serial = vouchers.length + 1;
+    const trimmedName = customer.trim();
+    let finalCustomerId = customerId;
+    let customersNext = customers;
+    if (trimmedName && !finalCustomerId) {
+      const match = customers.find((c) => c.name.toLowerCase() === trimmedName.toLowerCase());
+      if (match) {
+        finalCustomerId = match.id;
+      } else {
+        const newCustomer = { id: uid(), name: trimmedName, mobile: "", address: "" };
+        customersNext = [...customers, newCustomer];
+        finalCustomerId = newCustomer.id;
+      }
+    }
+    if (customersNext !== customers) await persistCustomers(customersNext);
+    const voucher = {
+      id: uid(),
+      serial,
+      date: new Date().toISOString(),
+      customer: trimmedName || "সাধারণ ক্রেতা",
+      customerId: finalCustomerId,
+      items: vItems,
+      total: voucherTotal,
+      discount: Number(vDiscount || 0),
+      net: netTotal,
+      cash: Number(vCash || 0),
+      due: dueAmount,
+    };
+    const nextStock = stock.map((it) => {
+      const used = vItems.find((v) => v.stockId === it.id);
+      return used ? { ...it, qty: Math.max(0, it.qty - Number(used.qty || 0)) } : it;
+    });
+    await persistStock(nextStock);
+    await persistVouchers([...vouchers, voucher]);
+    setPrintVoucher(voucher);
+    setCustomer("");
+    setCustomerId(null);
+    setVItems([]);
+    setVDiscount("");
+    setVCash("");
+  };
+
+  const doPrint = (voucher) => { setPrintVoucher(voucher); setTimeout(() => window.print(), 100); };
+
+  if (!ready) {
+    return <div className="min-h-screen app-bg flex items-center justify-center font-body text-[#5A6B52]">লোড হচ্ছে…</div>;
+  }
+
+  return (
+    <div className="min-h-screen font-body app-bg" style={{ color: "#26331F" }}>
+      <div className="fixed left-0 top-0 bottom-0 w-6 md:w-8 flex flex-col items-center justify-start gap-6 pt-8 no-print z-10"
+           style={{ borderRight: "2px dashed #B5443C55" }}>
+        {Array.from({ length: 14 }).map((_, i) => <div key={i} className="hole" />)}
+      </div>
+
+      <div className="pl-8 md:pl-12 pr-4 md:pr-10 py-6 max-w-5xl mx-auto">
+        <header className="mb-6 flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-3">
+            {shop.logo && <img src={shop.logo} alt="লোগো" className="w-12 h-12 rounded-md object-cover" style={{ border: "1px solid #C9CBAE" }} />}
+            <div>
+              <h1 className="font-display text-3xl md:text-4xl" style={{ color: "#7A2E27" }}>{shop.name || "দোকানের খাতা"}</h1>
+              {shop.address && <p className="text-sm mt-1" style={{ color: "#5A6B52" }}>{shop.address}</p>}
+              {shop.mobile && <p className="text-sm" style={{ color: "#5A6B52" }}>মোবাইল: {toBn(shop.mobile)}</p>}
+              {!shop.address && !shop.mobile && <p className="text-sm mt-1" style={{ color: "#5A6B52" }}>স্টক এন্ট্রি ও দাম সহ ভাউচার তৈরির জায়গা</p>}
+            </div>
+          </div>
+          <nav className="flex gap-2 no-print flex-wrap">
+            {[
+              { id: "stock", label: "স্টক", icon: Package },
+              { id: "voucher", label: "সেলস ভাউচার", icon: Receipt },
+              { id: "history", label: "ইতিহাস", icon: History },
+              { id: "customers", label: "কাস্টমার", icon: Users },
+              { id: "settings", label: "দোকানের তথ্য", icon: Store },
+            ].map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                onClick={() => setTab(id)}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-md font-medium transition-colors"
+                style={tab === id
+                  ? { background: "#7A2E27", color: "#F3EFE2" }
+                  : { background: "#DEDFC9", color: "#3E4A34" }}
+              >
+                <Icon size={16} /> {label}
+              </button>
+            ))}
+          </nav>
+        </header>
+
+        {error && (
+          <div className="no-print mb-4 flex items-center gap-2 px-4 py-2 rounded-md" style={{ background: "#F7E3E1", color: "#7A2E27" }}>
+            <AlertCircle size={16} /> {error}
+          </div>
+        )}
+
+        {tab === "stock" && (
+          <div className="no-print space-y-5">
+            <form onSubmit={submitStock} className="rounded-lg p-4 shadow-sm" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+              <h2 className="font-display text-xl mb-3" style={{ color: "#3E4A34" }}>
+                {editId ? "পণ্য সম্পাদনা করুন" : "নতুন পণ্য যোগ করুন"}
+              </h2>
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                <input value={sName} onChange={(e) => setSName(e.target.value)} placeholder="পণ্যের নাম"
+                  className="col-span-2 md:col-span-2 px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                <input value={sQty} onChange={(e) => setSQty(e.target.value)} type="number" placeholder="পরিমাণ"
+                  className="px-3 py-2 rounded-md border num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                <select value={sUnit} onChange={(e) => setSUnit(e.target.value)}
+                  className="px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }}>
+                  {["পিস","কেজি","গ্রাম","লিটার","প্যাকেট","বক্স","ডজন"].map((u) => <option key={u} value={u}>{u}</option>)}
+                </select>
+                <input value={sPrice} onChange={(e) => setSPrice(e.target.value)} type="number" placeholder="দাম (৳)"
+                  className="px-3 py-2 rounded-md border num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+              </div>
+              <div className="flex gap-2 mt-3">
+                <button type="submit" className="flex items-center gap-1.5 px-4 py-2 rounded-md font-medium" style={{ background: "#3E5C34", color: "#F3EFE2" }}>
+                  <Plus size={16} /> {editId ? "আপডেট করুন" : "যোগ করুন"}
+                </button>
+                {editId && (
+                  <button type="button" onClick={resetStockForm} className="px-4 py-2 rounded-md font-medium" style={{ background: "#DEDFC9", color: "#3E4A34" }}>
+                    বাতিল
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="rounded-lg overflow-hidden shadow-sm" style={{ border: "1px solid #C9CBAE" }}>
+              <div className="ledger-lines">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr style={{ background: "#DEDFC9", color: "#3E4A34" }}>
+                      <th className="text-left px-4 py-2 font-display font-semibold">পণ্য</th>
+                      <th className="text-right px-4 py-2 font-display font-semibold">পরিমাণ</th>
+                      <th className="text-right px-4 py-2 font-display font-semibold">দাম</th>
+                      <th className="px-4 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {stock.length === 0 && (
+                      <tr><td colSpan={4} className="text-center py-8" style={{ color: "#5A6B52" }}>এখনো কোনো পণ্য যোগ করা হয়নি</td></tr>
+                    )}
+                    {stock.map((it) => (
+                      <tr key={it.id} className="align-top">
+                        <td className="px-4 py-2 font-medium">{it.name}</td>
+                        <td className="px-4 py-2 text-right num" style={{ color: it.qty <= 3 ? "#9A2F2A" : "inherit" }}>
+                          {toBn(it.qty)} {it.unit}
+                        </td>
+                        <td className="px-4 py-2 text-right num">{money(it.price)}</td>
+                        <td className="px-4 py-2">
+                          <div className="flex gap-2 justify-end">
+                            <button onClick={() => editStock(it)} className="text-xs px-2 py-1 rounded" style={{ background: "#DEDFC9" }}>সম্পাদনা</button>
+                            <button onClick={() => deleteStock(it.id)} className="p-1.5 rounded" style={{ color: "#9A2F2A" }}><Trash2 size={15} /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === "voucher" && (
+          <div className="no-print grid md:grid-cols-2 gap-5">
+            <div className="rounded-lg p-4 shadow-sm" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+              <h2 className="font-display text-xl mb-3" style={{ color: "#3E4A34" }}>পণ্য বাছাই করুন</h2>
+              <div className="flex items-center gap-2 mb-3 px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }}>
+                <Search size={16} style={{ color: "#5A6B52" }} />
+                <input value={pickSearch} onChange={(e) => setPickSearch(e.target.value)} placeholder="পণ্য খুঁজুন…" className="w-full outline-none bg-transparent" />
+              </div>
+              <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                {filteredStock.length === 0 && <p className="text-sm py-4 text-center" style={{ color: "#5A6B52" }}>কোনো পণ্য পাওয়া যায়নি</p>}
+                {filteredStock.map((it) => (
+                  <button key={it.id} onClick={() => addVoucherItem(it)}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-md text-left hover:brightness-95"
+                    style={{ background: "#FBFAF2", border: "1px solid #E4E5D2" }}>
+                    <span className="font-medium">{it.name}</span>
+                    <span className="text-sm num" style={{ color: "#5A6B52" }}>{money(it.price)} · মজুদ {toBn(it.qty)} {it.unit}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-lg p-4 shadow-sm flex flex-col" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+              <h2 className="font-display text-xl mb-3" style={{ color: "#3E4A34" }}>সেলস ভাউচার</h2>
+              <div className="relative mb-3">
+                <input
+                  value={customer}
+                  onChange={(e) => { setCustomer(e.target.value); setCustomerId(null); setShowCustomerPicker(true); }}
+                  onFocus={() => setShowCustomerPicker(true)}
+                  onBlur={() => setTimeout(() => setShowCustomerPicker(false), 150)}
+                  placeholder="ক্রেতার নাম লিখুন বা খুঁজুন"
+                  className="w-full px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }}
+                />
+                {showCustomerPicker && customer.trim() && customerVoucherPickList.length > 0 && (
+                  <div className="absolute z-20 left-0 right-0 mt-1 rounded-md shadow-lg overflow-hidden max-h-40 overflow-y-auto" style={{ background: "#FBFAF2", border: "1px solid #C9CBAE" }}>
+                    {customerVoucherPickList.map((c) => (
+                      <button
+                        key={c.id}
+                        onMouseDown={() => { setCustomer(c.name); setCustomerId(c.id); setShowCustomerPicker(false); }}
+                        className="w-full text-left px-3 py-2 text-sm hover:brightness-95"
+                        style={{ borderBottom: "1px solid #E4E5D2" }}
+                      >
+                        <span className="font-medium">{c.name}</span>
+                        {c.mobile && <span className="text-xs num ml-2" style={{ color: "#5A6B52" }}>{toBn(c.mobile)}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 space-y-2 max-h-72 overflow-y-auto pr-1">
+                {vItems.length === 0 && <p className="text-sm py-6 text-center" style={{ color: "#5A6B52" }}>বাম পাশ থেকে পণ্য যোগ করুন</p>}
+                {vItems.map((it) => (
+                  <div key={it.stockId} className="flex items-center gap-2 px-3 py-2 rounded-md" style={{ background: "#FBFAF2", border: "1px solid #E4E5D2" }}>
+                    <span className="flex-1 font-medium text-sm">{it.name}</span>
+                    <input type="number" value={it.qty} onChange={(e) => updateVoucherItem(it.stockId, "qty", Number(e.target.value))}
+                      className="w-14 px-1.5 py-1 rounded border text-right num text-sm" style={{ borderColor: "#C9CBAE" }} />
+                    <span className="text-xs" style={{ color: "#5A6B52" }}>{it.unit}</span>
+                    <input type="number" value={it.price} onChange={(e) => updateVoucherItem(it.stockId, "price", Number(e.target.value))}
+                      className="w-20 px-1.5 py-1 rounded border text-right num text-sm" style={{ borderColor: "#C9CBAE" }} />
+                    <button onClick={() => removeVoucherItem(it.stockId)}><X size={15} style={{ color: "#9A2F2A" }} /></button>
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-2 mt-4 pt-3" style={{ borderTop: "2px solid #C9CBAE" }}>
+                <div className="flex items-center justify-between text-sm">
+                  <span style={{ color: "#3E4A34" }}>মোট দাম</span>
+                  <span className="num">{money(voucherTotal)}</span>
+                </div>
+                <div className="flex items-center justify-between text-sm gap-2">
+                  <label style={{ color: "#3E4A34" }}>ছাড় (৳)</label>
+                  <input type="number" value={vDiscount} onChange={(e) => setVDiscount(e.target.value)} placeholder="০"
+                    className="w-28 px-2 py-1 rounded border text-right num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-lg" style={{ color: "#3E4A34" }}>নিট দাম</span>
+                  <span className="font-display text-2xl num" style={{ color: "#7A2E27" }}>{money(netTotal)}</span>
+                </div>
+                <div className="flex items-center justify-between text-sm gap-2">
+                  <label style={{ color: "#3E4A34" }}>ক্যাশ জমা (৳)</label>
+                  <input type="number" value={vCash} onChange={(e) => setVCash(e.target.value)} placeholder="০"
+                    className="w-28 px-2 py-1 rounded border text-right num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span style={{ color: "#3E4A34" }}>বাকি</span>
+                  <span className="num font-semibold" style={{ color: dueAmount > 0 ? "#9A2F2A" : "#3E5C34" }}>{money(dueAmount)}</span>
+                </div>
+              </div>
+              <button onClick={saveVoucher} disabled={vItems.length === 0}
+                className="mt-3 flex items-center justify-center gap-2 px-4 py-2.5 rounded-md font-medium disabled:opacity-40"
+                style={{ background: "#7A2E27", color: "#F3EFE2" }}>
+                <Save size={16} /> সেলস ভাউচার সংরক্ষণ ও প্রিন্ট
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === "history" && (
+          <div className="no-print space-y-3">
+            {vouchers.length === 0 && <p className="text-center py-10" style={{ color: "#5A6B52" }}>এখনো কোনো ভাউচার তৈরি হয়নি</p>}
+            {[...vouchers].reverse().map((v) => (
+              <div key={v.id} className="flex items-center justify-between px-4 py-3 rounded-lg shadow-sm" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+                <div>
+                  <p className="font-medium">#{toBn(v.serial)} · {v.customer}</p>
+                  <p className="text-xs" style={{ color: "#5A6B52" }}>
+                    {bnDate(v.date)} · {toBn(v.items.length)}টি পণ্য
+                    {v.due > 0 && <span style={{ color: "#9A2F2A" }}> · বাকি {money(v.due)}</span>}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-display text-lg num" style={{ color: "#7A2E27" }}>{money(v.net ?? v.total)}</span>
+                  <button onClick={() => doPrint(v)} className="p-2 rounded-md" style={{ background: "#DEDFC9" }}><Printer size={16} /></button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === "customers" && (
+          <div className="no-print">
+            {!selectedCustomerId ? (
+              <div className="space-y-5">
+                <form onSubmit={submitCustomer} className="rounded-lg p-4 shadow-sm" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+                  <h2 className="font-display text-xl mb-3" style={{ color: "#3E4A34" }}>
+                    {cEditId ? "কাস্টমার সম্পাদনা করুন" : "নতুন কাস্টমার যোগ করুন"}
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <input value={cName} onChange={(e) => setCName(e.target.value)} placeholder="কাস্টমারের নাম"
+                      className="px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                    <input value={cMobile} onChange={(e) => setCMobile(e.target.value)} placeholder="মোবাইল নাম্বার (ঐচ্ছিক)"
+                      className="px-3 py-2 rounded-md border num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                    <input value={cAddress} onChange={(e) => setCAddress(e.target.value)} placeholder="ঠিকানা (ঐচ্ছিক)"
+                      className="px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+                  </div>
+                  <div className="flex gap-2 mt-3">
+                    <button type="submit" className="flex items-center gap-1.5 px-4 py-2 rounded-md font-medium" style={{ background: "#3E5C34", color: "#F3EFE2" }}>
+                      <Plus size={16} /> {cEditId ? "আপডেট করুন" : "যোগ করুন"}
+                    </button>
+                    {cEditId && (
+                      <button type="button" onClick={resetCustomerForm} className="px-4 py-2 rounded-md font-medium" style={{ background: "#DEDFC9", color: "#3E4A34" }}>বাতিল</button>
+                    )}
+                  </div>
+                </form>
+
+                <div className="flex items-center gap-2 px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }}>
+                  <Search size={16} style={{ color: "#5A6B52" }} />
+                  <input value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="নাম বা মোবাইল দিয়ে কাস্টমার সার্চ করুন…"
+                    className="w-full outline-none bg-transparent" />
+                  {customerSearch && (
+                    <button onClick={() => setCustomerSearch("")}><X size={16} style={{ color: "#5A6B52" }} /></button>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {filteredCustomers.length === 0 && (
+                    <p className="text-center py-8" style={{ color: "#5A6B52" }}>
+                      {customers.length === 0 ? "এখনো কোনো কাস্টমার যোগ করা হয়নি" : "কোনো কাস্টমার পাওয়া যায়নি"}
+                    </p>
+                  )}
+                  {filteredCustomers.map((c) => {
+                    const cVouchers = vouchers.filter((v) => v.customerId === c.id);
+                    const due = cVouchers.reduce((s, v) => s + Number(v.due || 0), 0);
+                    return (
+                      <button key={c.id} onClick={() => setSelectedCustomerId(c.id)}
+                        className="w-full flex items-center justify-between px-4 py-3 rounded-lg shadow-sm text-left hover:brightness-95"
+                        style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+                        <div>
+                          <p className="font-medium">{c.name}</p>
+                          <p className="text-xs" style={{ color: "#5A6B52" }}>
+                            {c.mobile ? toBn(c.mobile) : "মোবাইল নেই"}{c.address ? ` · ${c.address}` : ""}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs" style={{ color: "#5A6B52" }}>{toBn(cVouchers.length)}টি ভাউচার</p>
+                          {due > 0 && <p className="text-sm font-semibold num" style={{ color: "#9A2F2A" }}>বাকি {money(due)}</p>}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <button onClick={() => setSelectedCustomerId(null)} className="flex items-center gap-1 text-sm font-medium" style={{ color: "#3E4A34" }}>
+                  <ChevronLeft size={16} /> কাস্টমার তালিকায় ফিরুন
+                </button>
+
+                <div className="rounded-lg p-4 shadow-sm" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+                  <div className="flex items-start justify-between flex-wrap gap-2">
+                    <div>
+                      <h2 className="font-display text-2xl" style={{ color: "#7A2E27" }}>{selectedCustomer.name}</h2>
+                      {selectedCustomer.mobile && <p className="text-sm mt-1 num" style={{ color: "#5A6B52" }}>মোবাইল: {toBn(selectedCustomer.mobile)}</p>}
+                      {selectedCustomer.address && <p className="text-sm" style={{ color: "#5A6B52" }}>ঠিকানা: {selectedCustomer.address}</p>}
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={() => editCustomerForm(selectedCustomer)} className="text-xs px-3 py-1.5 rounded-md font-medium" style={{ background: "#DEDFC9", color: "#3E4A34" }}>সম্পাদনা</button>
+                      <button onClick={() => deleteCustomer(selectedCustomer.id)} className="text-xs px-3 py-1.5 rounded-md font-medium" style={{ background: "#F7E3E1", color: "#9A2F2A" }}>মুছে ফেলুন</button>
+                    </div>
+                  </div>
+                  <div className="flex gap-6 mt-4 pt-3" style={{ borderTop: "1px solid #C9CBAE" }}>
+                    <div>
+                      <p className="text-xs" style={{ color: "#5A6B52" }}>মোট কেনাকাটা</p>
+                      <p className="font-display text-xl num" style={{ color: "#3E4A34" }}>{money(selectedCustomerTotals.net)}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs" style={{ color: "#5A6B52" }}>মোট বাকি</p>
+                      <p className="font-display text-xl num" style={{ color: selectedCustomerTotals.due > 0 ? "#9A2F2A" : "#3E5C34" }}>{money(selectedCustomerTotals.due)}</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-lg overflow-hidden shadow-sm" style={{ border: "1px solid #C9CBAE" }}>
+                  {selectedCustomerVouchers.length === 0 ? (
+                    <p className="text-center py-8" style={{ color: "#5A6B52", background: "#F6F5E9" }}>এই কাস্টমারের কোনো ভাউচার নেই</p>
+                  ) : (
+                    [...selectedCustomerVouchers].reverse().map((v) => (
+                      <div key={v.id} className="flex items-center justify-between px-4 py-3" style={{ background: "#F6F5E9", borderBottom: "1px solid #E4E5D2" }}>
+                        <div>
+                          <p className="font-medium">#{toBn(v.serial)}</p>
+                          <p className="text-xs" style={{ color: "#5A6B52" }}>{bnDate(v.date)} · {toBn(v.items.length)}টি পণ্য</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <p className="font-display num" style={{ color: "#7A2E27" }}>{money(v.net ?? v.total)}</p>
+                            {v.due > 0 && <p className="text-xs num" style={{ color: "#9A2F2A" }}>বাকি {money(v.due)}</p>}
+                          </div>
+                          <button onClick={() => doPrint(v)} className="p-2 rounded-md" style={{ background: "#DEDFC9" }}><Printer size={16} /></button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "settings" && (
+          <div className="no-print rounded-lg p-5 shadow-sm max-w-lg" style={{ background: "#F6F5E9", border: "1px solid #C9CBAE" }}>
+            <h2 className="font-display text-xl mb-4" style={{ color: "#3E4A34" }}>দোকানের তথ্য</h2>
+            <div className="space-y-3">
+              <div>
+                <label className="text-sm block mb-1" style={{ color: "#3E4A34" }}>দোকানের নাম</label>
+                <input value={shopDraft.name} onChange={(e) => setShopDraft((d) => ({ ...d, name: e.target.value }))}
+                  placeholder="যেমনঃ রহিম স্টোর" className="w-full px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+              </div>
+              <div>
+                <label className="text-sm block mb-1" style={{ color: "#3E4A34" }}>মোবাইল নাম্বার</label>
+                <input value={shopDraft.mobile} onChange={(e) => setShopDraft((d) => ({ ...d, mobile: e.target.value }))}
+                  placeholder="০১৭xxxxxxxx" className="w-full px-3 py-2 rounded-md border num" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+              </div>
+              <div>
+                <label className="text-sm block mb-1" style={{ color: "#3E4A34" }}>ঠিকানা</label>
+                <input value={shopDraft.address} onChange={(e) => setShopDraft((d) => ({ ...d, address: e.target.value }))}
+                  placeholder="রোড, বাজার, জেলা" className="w-full px-3 py-2 rounded-md border" style={{ borderColor: "#C9CBAE", background: "#FBFAF2" }} />
+              </div>
+              <div>
+                <label className="text-sm block mb-1" style={{ color: "#3E4A34" }}>লোগো</label>
+                <div className="flex items-center gap-3">
+                  {shopDraft.logo && <img src={shopDraft.logo} alt="লোগো প্রিভিউ" className="w-14 h-14 rounded-md object-cover" style={{ border: "1px solid #C9CBAE" }} />}
+                  <label className="flex items-center gap-1.5 px-3 py-2 rounded-md cursor-pointer text-sm font-medium" style={{ background: "#DEDFC9", color: "#3E4A34" }}>
+                    <Upload size={15} /> ছবি বাছাই করুন
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => handleLogoUpload(e.target.files?.[0])} />
+                  </label>
+                  {shopDraft.logo && (
+                    <button onClick={() => setShopDraft((d) => ({ ...d, logo: "" }))} className="text-xs" style={{ color: "#9A2F2A" }}>মুছুন</button>
+                  )}
+                </div>
+              </div>
+              <button onClick={() => persistShop(shopDraft)}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-md font-medium mt-2" style={{ background: "#3E5C34", color: "#F3EFE2" }}>
+                <Save size={16} /> সংরক্ষণ করুন
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {printVoucher && (
+        <div id="print-area" className="bg-white p-10">
+          <PrintVoucher v={printVoucher} shop={shop} />
+        </div>
+      )}
+      {printVoucher && (
+        <div className="no-print fixed bottom-4 right-4 flex gap-2">
+          <button onClick={() => window.print()} className="flex items-center gap-2 px-4 py-2 rounded-md shadow-lg font-medium" style={{ background: "#3E5C34", color: "#F3EFE2" }}>
+            <Printer size={16} /> প্রিন্ট করুন
+          </button>
+          <button onClick={() => setPrintVoucher(null)} className="px-4 py-2 rounded-md shadow-lg" style={{ background: "#DEDFC9" }}>বন্ধ করুন</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PrintVoucher({ v, shop }) {
+  const navy = "#152B4E";
+  const navySoft = "#EEF1F7";
+  return (
+    <div className="font-body max-w-xl mx-auto" style={{ color: navy, background: "#FFFFFF" }}>
+      <div className="flex flex-col items-center text-center pb-3 mb-3" style={{ borderBottom: `3px double ${navy}` }}>
+        {shop?.logo && <img src={shop.logo} alt="লোগো" className="w-16 h-16 rounded-md object-cover mb-2" style={{ border: `1px solid ${navy}` }} />}
+        <h1 className="font-display text-2xl" style={{ color: navy }}>{shop?.name || "দোকানের নাম"}</h1>
+        {shop?.address && <p className="text-sm mt-0.5">{shop.address}</p>}
+        {shop?.mobile && <p className="text-sm mt-0.5">মোবাইল: {toBn(shop.mobile)}</p>}
+        <p className="font-display text-base mt-2 tracking-wide px-4 py-1 rounded-full" style={{ color: "#FFFFFF", background: navy }}>সেলস ভাউচার</p>
+      </div>
+
+      <div className="flex justify-between text-sm mt-2 mb-2">
+        <span>ক্রমিক: #{toBn(v.serial)}</span>
+        <span>{bnDate(v.date)}</span>
+      </div>
+      <p className="text-sm mb-4">ক্রেতা: {v.customer}</p>
+
+      <table className="w-full text-sm border-collapse" style={{ borderColor: navy }}>
+        <thead>
+          <tr style={{ background: navy, color: "#FFFFFF" }}>
+            <th className="border py-1.5 px-1" style={{ borderColor: navy, width: "10%" }}>ক্রমিক নং</th>
+            <th className="border py-1.5 px-2 text-left" style={{ borderColor: navy, width: "36%" }}>শিরোনাম</th>
+            <th className="border py-1.5 px-1" style={{ borderColor: navy, width: "16%" }}>পরিমাণ</th>
+            <th className="border py-1.5 px-1" style={{ borderColor: navy, width: "18%" }}>দর</th>
+            <th className="border py-1.5 px-1" style={{ borderColor: navy, width: "20%" }}>টাকা</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: Math.max(30, v.items.length) }).map((_, i) => {
+            const it = v.items[i];
+            return (
+              <tr key={i} style={{ background: i % 2 === 1 ? navySoft : "#FFFFFF" }}>
+                <td className="border text-center py-1" style={{ borderColor: navy }}>{toBn(i + 1)}</td>
+                <td className="border px-2 py-1" style={{ borderColor: navy }}>{it ? it.name : "\u00A0"}</td>
+                <td className="border text-center py-1 num" style={{ borderColor: navy }}>{it ? `${toBn(it.qty)} ${it.unit}` : ""}</td>
+                <td className="border text-right px-1 py-1 num" style={{ borderColor: navy }}>{it ? money(it.price) : ""}</td>
+                <td className="border text-right px-1 py-1 num" style={{ borderColor: navy }}>{it ? money(it.qty * it.price) : ""}</td>
+              </tr>
+            );
+          })}
+          <tr>
+            <td className="border text-center py-1 px-2" colSpan={4} style={{ borderColor: navy }}>মোট টাকা</td>
+            <td className="border text-right px-1 py-1 num font-semibold" style={{ borderColor: navy }}>{money(v.total)}</td>
+          </tr>
+          <tr>
+            <td className="border text-center py-1 px-2" colSpan={4} style={{ borderColor: navy }}>ডিসকাউন্ট</td>
+            <td className="border text-right px-1 py-1 num" style={{ borderColor: navy }}>{v.discount > 0 ? `−${money(v.discount)}` : money(0)}</td>
+          </tr>
+          <tr>
+            <td className="border text-center py-1.5 px-2 font-semibold font-display" colSpan={4} style={{ borderColor: navy, background: navy, color: "#FFFFFF" }}>নিট টাকা</td>
+            <td className="border text-right px-1 py-1.5 num font-semibold font-display" style={{ borderColor: navy, background: navy, color: "#FFFFFF" }}>{money(v.net)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div className="mt-3 space-y-1 text-sm ml-auto" style={{ maxWidth: "220px" }}>
+        <div className="flex justify-between"><span>ক্যাশ জমা</span><span className="num">{money(v.cash)}</span></div>
+        <div className="flex justify-between font-semibold" style={{ color: v.due > 0 ? "#B5443C" : navy }}>
+          <span>বাকি</span><span className="num">{money(v.due)}</span>
+        </div>
+      </div>
+
+      <div className="relative flex justify-end mt-6">
+        <div className="rounded-full w-28 h-28 flex flex-col items-center justify-center text-center" style={{ border: `3px double ${navy}`, color: navy, transform: "rotate(-7deg)", opacity: 0.9 }}>
+          <span className="text-xs font-display">নিট দাম</span>
+          <span className="font-display text-lg num">{money(v.net)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<DokanKhata />);
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
+
+</script>
+</body>
+</html>
